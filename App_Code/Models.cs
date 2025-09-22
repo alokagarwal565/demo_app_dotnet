@@ -3,10 +3,15 @@ using System.Collections.Generic;
 using System.Configuration;
 using System.Data;
 using System.Data.SqlClient;
+using System.Data.Linq;
+using System.Data.Linq.Mapping;
 
+[Table(Name = "Categories")]
 public class Category
 {
+    [Column(IsPrimaryKey = true, Name = "CategoryCode")] 
     public string CategoryCode { get; set; }
+    [Column(Name = "CategoryName")] 
     public string CategoryName { get; set; }
 }
 
@@ -21,6 +26,12 @@ public class Product
 
 public static class DataHelper
 {
+    private sealed class DemoAppDataContext : DataContext
+    {
+        public DemoAppDataContext(IDbConnection connection) : base(connection) { }
+        public Table<Category> Categories { get { return GetTable<Category>(); } }
+    }
+
     private static string GetConnectionString()
     {
         return ConfigurationManager.ConnectionStrings["DemoApp"].ConnectionString;
@@ -107,10 +118,17 @@ public static class DataHelper
                         }
                         else
                         {
-                            var insert = new SqlCommand("INSERT INTO Categories (CategoryCode, CategoryName) VALUES (@code, @name)", conn, tx);
-                            insert.Parameters.AddWithValue("@code", c.CategoryCode);
-                            insert.Parameters.AddWithValue("@name", c.CategoryName);
-                            insert.ExecuteNonQuery();
+                            // Add Category via LINQ to SQL within the same transaction
+                            using (var ctx = new DemoAppDataContext(conn))
+                            {
+                                ctx.Transaction = tx;
+                                ctx.Categories.InsertOnSubmit(new Category
+                                {
+                                    CategoryCode = c.CategoryCode,
+                                    CategoryName = c.CategoryName
+                                });
+                                ctx.SubmitChanges();
+                            }
                         }
                     }
 
@@ -152,14 +170,16 @@ public static class DataHelper
                     new SqlCommand("DELETE FROM Products", conn, tx).ExecuteNonQuery();
                     foreach (var p in products)
                     {
-                        var cmd = new SqlCommand(@"INSERT INTO Products (ProductCode, CategoryCode, ProductName, Quantity, UnitPrice)
-                                                     VALUES (@code, @cat, @name, @qty, @price)", conn, tx);
-                        cmd.Parameters.AddWithValue("@code", p.ProductCode);
-                        cmd.Parameters.AddWithValue("@cat", p.CategoryCode);
-                        cmd.Parameters.AddWithValue("@name", p.ProductName);
-                        cmd.Parameters.AddWithValue("@qty", p.Quantity);
-                        cmd.Parameters.AddWithValue("@price", p.UnitPrice);
-                        cmd.ExecuteNonQuery();
+                        using (var cmd = new SqlCommand("usp_AddProduct", conn, tx))
+                        {
+                            cmd.CommandType = CommandType.StoredProcedure;
+                            cmd.Parameters.Add(new SqlParameter("@ProductCode", SqlDbType.NVarChar, 50) { Value = p.ProductCode });
+                            cmd.Parameters.Add(new SqlParameter("@CategoryCode", SqlDbType.NVarChar, 50) { Value = p.CategoryCode });
+                            cmd.Parameters.Add(new SqlParameter("@ProductName", SqlDbType.NVarChar, 200) { Value = p.ProductName });
+                            cmd.Parameters.Add(new SqlParameter("@Quantity", SqlDbType.Int) { Value = p.Quantity });
+                            cmd.Parameters.Add(new SqlParameter("@UnitPrice", SqlDbType.Money) { Value = p.UnitPrice });
+                            cmd.ExecuteNonQuery();
+                        }
                     }
                     tx.Commit();
                 }
